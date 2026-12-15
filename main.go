@@ -33,7 +33,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer database.Close()
+
 	slog.Info("database connected")
+	
+	if err := db.Migrate(database, "migrations"); err != nil {
+	slog.Error("migration failed", "error", err)
+	os.Exit(1)
+}
 	router := gin.New()
 	router.Use(gin.Recovery())
 

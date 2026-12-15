@@ -43,6 +43,11 @@ func main() {
 		slog.Error("migration failed", "error", err)
 		os.Exit(1)
 	}
+
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		slog.Error("jwt is missing")
+	}
 	router := gin.New()
 	router.Use(gin.Recovery())
 
@@ -51,9 +56,10 @@ func main() {
 	})
 	userRepo := &repository.UserRepository{DB: database}
 	userService := &service.UserService{Repo: userRepo}
-	authHandler := &handlers.AuthHandler{Users: userService}
+	authHandler := &handlers.AuthHandler{Users: userService, JWTSecret: []byte(jwtSecret)}
 
 	router.POST("/auth/signup", authHandler.Signup)
+	router.POST("/auth/login", authHandler.Login)
 
 	srv := &http.Server{
 		Addr:         ":" + port,

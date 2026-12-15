@@ -4,19 +4,26 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-
+     
 	"github.com/gaurav2025-gv/mv/service"
+	"github.com/gaurav2025-gv/mv/auth"
 	"github.com/gin-gonic/gin"
 )
 
 type AuthHandler struct {
 	Users *service.UserService
+	JWTSecret []byte
 }
 
 type signupRequest struct {
-	Name     string `json:"name" binding:"required,min=2`
+	Name     string `json:"name" binding:"required,min=2"`
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required,min=8,max=72"`
+}
+
+type loginRequest struct {
+	Email    string `json:"email" binding:"required,email"`
+	Password string `json:"password" binding:"required"`
 }
 
 func (h *AuthHandler) Signup(c *gin.Context) {
@@ -36,4 +43,30 @@ func (h *AuthHandler) Signup(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func (h *AuthHandler) Login(c *gin.Context) {
+	var req loginRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid input"})
+		return
+	}
+	user, err := h.Users.Login(c.Request.Context(), req.Email, req.Password)
+	if errors.Is(err, service.ErrInvalidCredentials) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
+		return
+	}
+	if err != nil {
+		slog.Error("login failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	token, err := auth.GenerateToken(user.ID, user.Role, h.JWTSecret)
+	if err != nil {
+		slog.Error("token generation failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"access_token": token})
 }

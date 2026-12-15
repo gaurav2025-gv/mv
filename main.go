@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/gaurav2025-gv/mv/db"
+	"github.com/gaurav2025-gv/mv/handlers"
+	"github.com/gaurav2025-gv/mv/repository"
+	"github.com/gaurav2025-gv/mv/service"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
@@ -35,17 +38,22 @@ func main() {
 	defer database.Close()
 
 	slog.Info("database connected")
-	
+
 	if err := db.Migrate(database, "migrations"); err != nil {
-	slog.Error("migration failed", "error", err)
-	os.Exit(1)
-}
+		slog.Error("migration failed", "error", err)
+		os.Exit(1)
+	}
 	router := gin.New()
 	router.Use(gin.Recovery())
 
 	router.GET("/health/live", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "alive"})
 	})
+	userRepo := &repository.UserRepository{DB: database}
+	userService := &service.UserService{Repo: userRepo}
+	authHandler := &handlers.AuthHandler{Users: userService}
+
+	router.POST("/auth/signup", authHandler.Signup)
 
 	srv := &http.Server{
 		Addr:         ":" + port,

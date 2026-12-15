@@ -9,23 +9,23 @@ import (
 	"sort"
 )
 
-func Migrate(database *sql.DB,dir string) error {
-	ctx :=context.Background()
-	_,err := database.ExecContext (ctx,`
+func Migrate(database *sql.DB, dir string) error {
+	ctx := context.Background()
+	_, err := database.ExecContext(ctx, `
 	CREATE TABLE IF NOT EXISTS schema_migrations (
 			filename   TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)
 	`)
-	if err!=nil {
+	if err != nil {
 		return err
 	}
-		files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
 	if err != nil {
 		return err
 	}
 	sort.Strings(files)
-    for _, path := range files {
+	for _, path := range files {
 		name := filepath.Base(path)
 
 		var exists bool

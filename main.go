@@ -10,15 +10,30 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gaurav2025-gv/mv/db"
 	"github.com/gin-gonic/gin"
+	"github.com/joho/godotenv"
 )
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	_ = godotenv.Load()
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8090"
 	}
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		slog.Error("DATABASE_URL is required")
+		os.Exit(1)
+	}
+	database, err := db.Connect(dbURL)
+	if err != nil {
+		slog.Error("database connection failed", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close()
+	slog.Info("database connected")
 	router := gin.New()
 	router.Use(gin.Recovery())
 

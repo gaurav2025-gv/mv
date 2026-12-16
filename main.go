@@ -14,6 +14,7 @@ import (
 	"github.com/gaurav2025-gv/mv/handlers"
 	"github.com/gaurav2025-gv/mv/repository"
 	"github.com/gaurav2025-gv/mv/service"
+	"github.com/gaurav2025-gv/mv/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
@@ -50,6 +51,8 @@ func main() {
 	}
 	router := gin.New()
 	router.Use(gin.Recovery())
+	protected := router.Group("/")
+    protected.Use(middleware.RequireAuth([]byte(jwtSecret)))
 
 	router.GET("/health/live", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "alive"})
@@ -57,9 +60,13 @@ func main() {
 	userRepo := &repository.UserRepository{DB: database}
 	userService := &service.UserService{Repo: userRepo}
 	authHandler := &handlers.AuthHandler{Users: userService, JWTSecret: []byte(jwtSecret)}
+	fileRepo := &repository.FileRepository{DB: database}
+    fileService := &service.FileService{Repo: fileRepo, UploadDir: "uploads"}
+    fileHandler := &handlers.FileHandler{Files: fileService}
 
 	router.POST("/auth/signup", authHandler.Signup)
 	router.POST("/auth/login", authHandler.Login)
+	protected.POST("/files", fileHandler.Upload)
 
 	srv := &http.Server{
 		Addr:         ":" + port,

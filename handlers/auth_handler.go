@@ -4,14 +4,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-     
-	"github.com/gaurav2025-gv/mv/service"
+
 	"github.com/gaurav2025-gv/mv/auth"
+	"github.com/gaurav2025-gv/mv/service"
 	"github.com/gin-gonic/gin"
 )
 
 type AuthHandler struct {
-	Users *service.UserService
+	Users     *service.UserService
 	JWTSecret []byte
 }
 

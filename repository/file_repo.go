@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/gaurav2025-gv/mv/models"
+	"time"
 )
 
 type FileRepository struct {
@@ -24,4 +25,82 @@ func (r *FileRepository) Create(
 		return nil, err
 	}
 	return &f, nil
+}
+func (r *FileRepository) ListByUser(
+	ctx context.Context, userID int64, cursorTime *time.Time, cursorID *int64, limit int,
+) ([]models.File, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+
+	if cursorTime == nil || cursorID == nil {
+		rows, err = r.DB.QueryContext(ctx, `
+			SELECT id, original_name, content_type, size_bytes, version, created_at
+			FROM files
+			WHERE user_id = $1 AND deleted_at IS NULL
+			ORDER BY created_at DESC, id DESC
+			LIMIT $2`,
+			userID, limit,
+		)
+	} else {
+		rows, err = r.DB.QueryContext(ctx, `
+			SELECT id, original_name, content_type, size_bytes, version, created_at
+			FROM files
+			WHERE user_id = $1
+			  AND deleted_at IS NULL
+			  AND (created_at, id) < ($2, $3)
+			ORDER BY created_at DESC, id DESC
+			LIMIT $4`,
+			userID, *cursorTime, *cursorID, limit,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	files := []models.File{}
+	for rows.Next() {
+		var f models.File
+		if err := rows.Scan(&f.ID, &f.OriginalName, &f.ContentType, &f.SizeBytes, &f.Version, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
+func (r *FileRepository) GetOwned(ctx context.Context, id, userID int64) (*models.File, string, error) {
+	var f models.File
+	var storageKey string
+	err := r.DB.QueryRowContext(ctx, `
+		SELECT id, original_name, content_type, size_bytes, version, created_at, storage_key
+		FROM files
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+		id, userID,
+	).Scan(&f.ID, &f.OriginalName, &f.ContentType, &f.SizeBytes, &f.Version, &f.CreatedAt, &storageKey)
+	if err != nil {
+		return nil, "", err
+	}
+	return &f, storageKey, nil
+}
+
+func (r *FileRepository) SoftDelete(ctx context.Context, id, userID int64) error {
+	res, err := r.DB.ExecContext(ctx, `
+		UPDATE files
+		SET deleted_at = NOW()
+		WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+		id, userID,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }

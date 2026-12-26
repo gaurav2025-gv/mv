@@ -15,6 +15,7 @@ import (
 	"github.com/gaurav2025-gv/mv/repository"
 	"github.com/gaurav2025-gv/mv/service"
 	"github.com/gaurav2025-gv/mv/middleware"
+	"github.com/gaurav2025-gv/mv/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
@@ -49,6 +50,13 @@ func main() {
 	if jwtSecret == "" {
 		slog.Error("jwt is missing")
 	}
+
+	store, err := storage.NewLocalStore("uploads")
+	if err != nil {
+		slog.Error("storage init failed", "error", err)
+		os.Exit(1)
+	}
+
 	router := gin.New()
 	router.Use(gin.Recovery())
 	protected := router.Group("/")
@@ -61,12 +69,21 @@ func main() {
 	userService := &service.UserService{Repo: userRepo}
 	authHandler := &handlers.AuthHandler{Users: userService, JWTSecret: []byte(jwtSecret)}
 	fileRepo := &repository.FileRepository{DB: database}
-    fileService := &service.FileService{Repo: fileRepo, UploadDir: "uploads"}
+	 
+	if err := os.MkdirAll("uploads", 0o755); err != nil {
+	slog.Error("failed to create upload dir", "error", err)
+	os.Exit(1)
+}
+
+    fileService := &service.FileService{Repo: fileRepo,Store: store}
     fileHandler := &handlers.FileHandler{Files: fileService}
 
 	router.POST("/auth/signup", authHandler.Signup)
 	router.POST("/auth/login", authHandler.Login)
 	protected.POST("/files", fileHandler.Upload)
+	protected.GET("/files", fileHandler.List)
+	protected.GET("/files/:id", fileHandler.Download)
+	protected.DELETE("/files/:id", fileHandler.Delete)
 
 	srv := &http.Server{
 		Addr:         ":" + port,

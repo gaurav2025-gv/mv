@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"fmt"
 	"errors"
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strconv"
 
 	"github.com/gaurav2025-gv/mv/service"
 	"github.com/gin-gonic/gin"
@@ -44,3 +46,68 @@ func (h *FileHandler) Upload(c *gin.Context) {
 	}
 	c.JSON(http.StatusCreated, file)
 }
+
+func (h *FileHandler) List(c *gin.Context) {
+	cursor := c.Query("cursor")
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	userID := c.GetInt64("user_id")
+
+	res, err := h.Files.List(c.Request.Context(), userID, cursor, limit)
+	if errors.Is(err, service.ErrInvalidCursor) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid cursor"})
+		return
+	}
+	if err != nil {
+		slog.Error("list files failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h* FileHandler) Download(c *gin.Context) {
+	id,err := strconv.ParseInt(c.Param("id"),10,64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file id"})
+		return
+	}
+     userID := c.GetInt64("user_id")
+	file, rc, err := h.Files.Open(c.Request.Context(), id, userID)
+	if errors.Is(err, service.ErrFileNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		return
+	}
+	if err != nil {
+		slog.Error("open file failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	defer rc.Close()
+	c.Header("X-Content-Type-Options", "nosniff")
+	extraHeaders := map[string]string{
+		"Content-Disposition": fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(file.OriginalName)),
+	}
+	c.DataFromReader(http.StatusOK, file.SizeBytes, file.ContentType, rc, extraHeaders)
+}
+
+func (h *FileHandler) Delete(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+   if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file id"})
+		return
+	}
+    	userID := c.GetInt64("user_id")
+	err = h.Files.Delete(c.Request.Context(), id, userID)
+	if errors.Is(err, service.ErrFileNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		return
+	}
+	if err != nil {
+		slog.Error("delete file failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.Status(http.StatusNoContent)
+} 
+
+

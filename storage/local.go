@@ -61,3 +61,14 @@ func (s *LocalStore) Delete(_ context.Context, key string) error {
 	}
 	return err
 }
+
+func (s *LocalStore) Head(_ context.Context, key string) (int64, error) {
+	info, err := os.Stat(s.safePath(key))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	return info.Size(), nil
+}

@@ -15,7 +15,7 @@ func Connect(url string) (*sql.DB, error) {
 	}
 	database.SetMaxOpenConns(25)
 	database.SetMaxIdleConns(10)
-	database.SetConnMaxLifetime(5 * time.Minute)
+	database.SetConnMaxLifetime(2* time.Minute)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

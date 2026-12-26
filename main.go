@@ -48,41 +48,81 @@ func main() {
 
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
-		slog.Error("jwt is missing")
-	}
-
-	store, err := storage.NewLocalStore("uploads")
-	if err != nil {
-		slog.Error("storage init failed", "error", err)
+		slog.Error("JWT_SECRET is required")
 		os.Exit(1)
 	}
 
+	var store storage.Store
+	if bucket := os.Getenv("S3_BUCKET"); bucket != "" {
+		region := os.Getenv("S3_REGION")
+		if region == "" {
+			region = "us-east-1"
+		}
+		store, err = storage.NewS3Store(context.Background(), storage.S3Config{
+			Endpoint:  os.Getenv("S3_ENDPOINT"),
+			Region:    region,
+			Bucket:    bucket,
+			AccessKey: os.Getenv("S3_ACCESS_KEY"),
+			SecretKey: os.Getenv("S3_SECRET_KEY"),
+		})
+		if err != nil {
+			slog.Error("s3 storage init failed", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("using s3 storage", "bucket", bucket)
+	} else {
+		store, err = storage.NewLocalStore("uploads")
+		if err != nil {
+			slog.Error("local storage init failed", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("using local storage")
+	}
+
 	router := gin.New()
+	authLimiter := middleware.NewRateLimiter(0.2, 10) // 1 req / 5s steady, burst 10
+    apiLimiter := middleware.NewRateLimiter(5, 30)    // 5 req / s steady, burst 30
 	router.Use(gin.Recovery())
+	router.Use(middleware.RequestLogger())
 	protected := router.Group("/")
     protected.Use(middleware.RequireAuth([]byte(jwtSecret)))
+	protected.Use(middleware.RateLimit(apiLimiter))
 
 	router.GET("/health/live", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "alive"})
 	})
+	router.GET("/health/ready", func(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	defer cancel()
+
+	if err := database.PingContext(ctx); err != nil {
+		slog.Error("readiness check failed", "error", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not ready"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "ready"})
+})
+
 	userRepo := &repository.UserRepository{DB: database}
 	userService := &service.UserService{Repo: userRepo}
 	authHandler := &handlers.AuthHandler{Users: userService, JWTSecret: []byte(jwtSecret)}
 	fileRepo := &repository.FileRepository{DB: database}
-	 
-	if err := os.MkdirAll("uploads", 0o755); err != nil {
-	slog.Error("failed to create upload dir", "error", err)
-	os.Exit(1)
-}
-
-    fileService := &service.FileService{Repo: fileRepo,Store: store}
+	fileService := &service.FileService{Repo: fileRepo, Store: store}
     fileHandler := &handlers.FileHandler{Files: fileService}
-
-	router.POST("/auth/signup", authHandler.Signup)
-	router.POST("/auth/login", authHandler.Login)
+     
+    authGroup := router.Group("/auth")
+    authGroup.Use(middleware.RateLimit(authLimiter))
+    authGroup.POST("/signup", authHandler.Signup)
+    authGroup.POST("/login", authHandler.Login)
+    authGroup.POST("/refresh", authHandler.Refresh)
+    authGroup.POST("/logout", authHandler.Logout)
+	protected.GET("/me", authHandler.Me)
 	protected.POST("/files", fileHandler.Upload)
+	protected.POST("/files/presign", fileHandler.PresignUpload)
+	protected.POST("/files/:id/confirm", fileHandler.ConfirmUpload)
 	protected.GET("/files", fileHandler.List)
 	protected.GET("/files/:id", fileHandler.Download)
+	protected.GET("/files/:id/url", fileHandler.DownloadURL)
 	protected.DELETE("/files/:id", fileHandler.Delete)
 
 	srv := &http.Server{

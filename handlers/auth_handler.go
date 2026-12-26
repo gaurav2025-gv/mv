@@ -7,6 +7,7 @@ import (
 
 	"github.com/gaurav2025-gv/mv/auth"
 	"github.com/gaurav2025-gv/mv/service"
+	"github.com/gaurav2025-gv/mv/repository"
 	"github.com/gin-gonic/gin"
 )
 
@@ -25,6 +26,11 @@ type loginRequest struct {
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required"`
 }
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token" binding:"required"`
+}
+
+
 
 func (h *AuthHandler) Signup(c *gin.Context) {
 	var req signupRequest
@@ -68,5 +74,76 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"access_token": token})
+   	refreshToken, err := h.Users.IssueRefreshToken(c.Request.Context(), user.ID)
+	if err != nil {
+		slog.Error("refresh token failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"access_token":  token,
+		"refresh_token": refreshToken,
+	})
+}
+
+func (h *AuthHandler) Refresh(c *gin.Context) {
+	var req refreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid input"})
+		return
+	}
+
+	user, newRefresh, err := h.Users.Refresh(c.Request.Context(), req.RefreshToken)
+	if errors.Is(err, repository.ErrRefreshTokenReused) {
+		slog.Warn("refresh token reuse detected")
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "session revoked, please login again"})
+		return
+	}
+	if errors.Is(err, repository.ErrRefreshTokenInvalid) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid refresh token"})
+		return
+	}
+	if err != nil {
+		slog.Error("refresh failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	accessToken, err := auth.GenerateToken(user.ID, user.Role, h.JWTSecret)
+	if err != nil {
+		slog.Error("token generation failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"access_token":  accessToken,
+		"refresh_token": newRefresh,
+	})
+}
+
+func (h *AuthHandler) Logout(c *gin.Context) {
+	var req refreshRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid input"})
+		return
+	}
+	if err := h.Users.Logout(c.Request.Context(), req.RefreshToken); err != nil {
+		slog.Error("logout failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (h *AuthHandler) Me(c *gin.Context) {
+	userID := c.GetInt64("user_id")
+	user, err := h.Users.GetByID(c.Request.Context(), userID)
+	if err != nil {
+		slog.Error("get me failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.JSON(http.StatusOK, user)
 }

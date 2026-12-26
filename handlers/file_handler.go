@@ -108,6 +108,89 @@ func (h *FileHandler) Delete(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
-} 
+}
+
+type presignUploadRequest struct {
+	OriginalName string `json:"original_name" binding:"required"`
+	ContentType  string `json:"content_type" binding:"required"`
+	SizeBytes    int64  `json:"size_bytes" binding:"required,gt=0"`
+	SHA256       string `json:"sha256"`
+}
+
+func (h *FileHandler) PresignUpload(c *gin.Context) {
+	var req presignUploadRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid input"})
+		return
+	}
+	userID := c.GetInt64("user_id")
+	res, err := h.Files.PresignUpload(c.Request.Context(), userID, filepath.Base(req.OriginalName), req.ContentType, req.SHA256, req.SizeBytes)
+	if errors.Is(err, service.ErrPresignUnsupported) {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
+		return
+	}
+	if errors.Is(err, service.ErrInvalidFileType) {
+		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "file type not allowed"})
+		return
+	}
+	if errors.Is(err, service.ErrFileTooLarge) {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "file too large"})
+		return
+	}
+	if err != nil {
+		slog.Error("presign upload failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *FileHandler) ConfirmUpload(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file id"})
+		return
+	}
+	userID := c.GetInt64("user_id")
+	file, err := h.Files.ConfirmUpload(c.Request.Context(), id, userID)
+	if errors.Is(err, service.ErrFileNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "pending upload not found"})
+		return
+	}
+	if errors.Is(err, service.ErrFileTooLarge) {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "file too large"})
+		return
+	}
+	if err != nil {
+		slog.Error("confirm upload failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.JSON(http.StatusOK, file)
+}
+
+func (h *FileHandler) DownloadURL(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file id"})
+		return
+	}
+	userID := c.GetInt64("user_id")
+	url, err := h.Files.PresignDownload(c.Request.Context(), id, userID)
+	if errors.Is(err, service.ErrPresignUnsupported) {
+		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
+		return
+	}
+	if errors.Is(err, service.ErrFileNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "file not found"})
+		return
+	}
+	if err != nil {
+		slog.Error("presign download failed", "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"url": url})
+}
 
 

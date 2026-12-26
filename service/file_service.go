@@ -25,6 +25,9 @@ var ErrFileTooLarge = errors.New("file too large")
 var ErrInvalidFileType = errors.New("invalid file type")
 var ErrFileNotFound = errors.New("file not found")
 var ErrInvalidCursor = errors.New("invalid cursor")
+var ErrPresignUnsupported = errors.New("presigned urls require object storage")
+
+
 
 const MaxUploadSize = 10 << 20
 var allowedTypes = map[string]bool{
@@ -32,6 +35,7 @@ var allowedTypes = map[string]bool{
 	"image/png":                 true,
 	"image/jpeg":                true,
 	"text/plain; charset=utf-8": true,
+	"text/plain"             :   true,
 }
 type ListResult struct {
 	Files      []models.File `json:"files"`
@@ -47,6 +51,13 @@ type countingReader struct {
 	r io.Reader
 	n int64
 }
+
+type PresignResult struct {
+	File         *models.File `json:"file"`
+	UploadURL    string       `json:"upload_url,omitempty"`
+	Deduplicated bool         `json:"deduplicated"`
+}
+
 func (cr *countingReader) Read(p []byte) (int, error) {
 	n, err := cr.r.Read(p)
 	cr.n += int64(n)
@@ -143,6 +154,91 @@ func (s *FileService) Delete(ctx context.Context, id, userID int64) error {
 		return ErrFileNotFound
 	}
 	return err
+}
+
+func (s *FileService) PresignUpload(
+	ctx context.Context, userID int64, originalName, contentType, sha256Hex string, size int64,
+) (*PresignResult, error) {
+	presigner, ok := s.Store.(storage.Presigner)
+	if !ok {
+		return nil, ErrPresignUnsupported
+	}
+	if size <= 0 || size > MaxUploadSize {
+		return nil, ErrFileTooLarge
+	}
+	if !allowedTypes[contentType] {
+		return nil, ErrInvalidFileType
+	}
+
+	if sha256Hex != "" {
+		existing, err := s.Repo.FindReadyBySHA256(ctx, userID, sha256Hex)
+		if err == nil {
+			return &PresignResult{File: existing, Deduplicated: true}, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+
+	storageKey := uuid.NewString()
+	file, err := s.Repo.CreatePending(ctx, userID, originalName, storageKey, contentType, sha256Hex, size)
+	if err != nil {
+		return nil, err
+	}
+
+	url, err := presigner.PresignPut(ctx, storageKey, contentType, 5*time.Minute)
+	if err != nil {
+		_ = s.Repo.SoftDelete(ctx, file.ID, userID)
+		return nil, err
+	}
+	return &PresignResult{File: file, UploadURL: url}, nil
+}
+
+func (s *FileService) ConfirmUpload(ctx context.Context, id, userID int64) (*models.File, error) {
+	storageKey, err := s.Repo.GetPending(ctx, id, userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrFileNotFound
+		}
+		return nil, err
+	}
+
+	actualSize, err := s.Store.Head(ctx, storageKey)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, ErrFileNotFound
+		}
+		return nil, err
+	}
+	if actualSize <= 0 || actualSize > MaxUploadSize {
+		_ = s.Store.Delete(ctx, storageKey)
+		_ = s.Repo.SoftDelete(ctx, id, userID)
+		return nil, ErrFileTooLarge
+	}
+
+	file, err := s.Repo.ConfirmPending(ctx, id, userID, actualSize)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrFileNotFound
+		}
+		return nil, err
+	}
+	return file, nil
+}
+
+func (s *FileService) PresignDownload(ctx context.Context, id, userID int64) (string, error) {
+	presigner, ok := s.Store.(storage.Presigner)
+	if !ok {
+		return "", ErrPresignUnsupported
+	}
+	file, storageKey, err := s.Repo.GetOwned(ctx, id, userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrFileNotFound
+		}
+		return "", err
+	}
+	return presigner.PresignGet(ctx, storageKey, file.OriginalName, 5*time.Minute)
 }
 
 func encodeCursor(t time.Time, id int64) string {
